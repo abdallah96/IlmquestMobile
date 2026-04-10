@@ -69,6 +69,12 @@ io.on("connection", (socket) => {
     else { socket.emit("room:error", "room-not-found"); }
   });
 
+  socket.on("room:leave", ({ code }: { code: string }) => {
+    const left = roomStore.leaveRoom(socket.id);
+    if (left?.snapshot) io.to(left.code).emit("room:update", left.snapshot);
+    socket.leave(code);
+  });
+
   socket.on("disconnect", () => {
     console.log(`[disconnect] ${socket.id}`);
     const left = roomStore.leaveRoom(socket.id);

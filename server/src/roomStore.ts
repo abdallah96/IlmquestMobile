@@ -60,7 +60,7 @@ export type JoinOutcome =
 
 export type StartOutcome =
   | { ok: true; snapshot: RoomSnapshot }
-  | { ok: false; reason: "room-not-found" | "not-host" | "missing-players" };
+  | { ok: false; reason: "room-not-found" | "not-host" | "missing-players" | "not-active" };
 
 export type AnswerOutcome =
   | { ok: true; snapshot: RoomSnapshot }
@@ -143,10 +143,31 @@ export class RoomStore {
     const c = code.trim().toUpperCase();
     const r = this.rooms.get(c);
     if (!r) return { ok: false, reason: "room-not-found" };
+
+    // Allow reconnecting player to reclaim their slot by display name
+    const returning = r.data.players.find(
+      (p) => p.displayName === name && p.socketId !== socketId
+    );
+    if (returning) {
+      const oldId = returning.id;
+      returning.socketId = socketId;
+      returning.id = socketId;
+      if (r.data.hostId === oldId) r.data.hostId = socketId;
+      if (r.data.turnId === oldId) r.data.turnId = socketId;
+      // Migrate any pending answer to the new socket id
+      const pendingAnswer = r.answers.get(oldId);
+      if (pendingAnswer !== undefined) {
+        r.answers.delete(oldId);
+        r.answers.set(socketId, pendingAnswer);
+      }
+      return { ok: true, snapshot: r.data };
+    }
+
+    const existingSocket = r.data.players.find((p) => p.socketId === socketId);
+    if (existingSocket) { existingSocket.displayName = name; return { ok: true, snapshot: r.data }; }
+
     if (r.data.phase !== "lobby") return { ok: false, reason: "room-started" };
     if (r.data.players.length >= PLAYER_LIMIT) return { ok: false, reason: "room-full" };
-    const existing = r.data.players.find((p) => p.socketId === socketId);
-    if (existing) { existing.displayName = name; return { ok: true, snapshot: r.data }; }
     r.data.players.push({ id: socketId, socketId, displayName: name, score: 0, joinedAt: Date.now() });
     r.data.players.sort((a, b) => a.joinedAt - b.joinedAt);
     return { ok: true, snapshot: r.data };
@@ -204,7 +225,7 @@ export class RoomStore {
       }
     }
     r.data.reveal = { correctIndex: q.answerIndex, choices };
-    r.data.lastAnswer = { playerId, questionId: q.id, chosenIndex: optionIndex, correctIndex: q.answerIndex, isCorrect: false };
+    r.data.lastAnswer = { playerId, questionId: q.id, chosenIndex: optionIndex, correctIndex: q.answerIndex, isCorrect: q.answerIndex === optionIndex };
     return { ok: true, snapshot: r.data };
   }
 
@@ -212,7 +233,7 @@ export class RoomStore {
     const r = this.rooms.get(code);
     if (!r) return { ok: false, reason: "room-not-found" };
     if (r.data.hostId !== initiatorId) return { ok: false, reason: "not-host" };
-    if (r.data.phase !== "active") return { ok: false, reason: "not-host" };
+    if (r.data.phase !== "active") return { ok: false, reason: "not-active" };
     const next = r.data.questionInLevel + 1;
     r.answers.clear(); r.data.answeredCount = 0; r.data.reveal = null;
     if (next >= r.data.questionsPerLevel) {

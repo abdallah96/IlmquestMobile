@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Alert,
   Animated,
+  AppState,
+  AppStateStatus,
   ScrollView,
   StyleSheet,
   Text,
@@ -28,6 +31,8 @@ export default function RoomScreen({ route, navigation }: Props) {
 
   const socket = useMemo(() => getSocket(), []);
   const fadeAnim = useRef(new Animated.Value(0)).current;
+  const usernameRef = useRef(username);
+  usernameRef.current = username;
 
   useEffect(() => {
     Animated.timing(fadeAnim, { toValue: 1, duration: 400, useNativeDriver: true }).start();
@@ -42,10 +47,21 @@ export default function RoomScreen({ route, navigation }: Props) {
     })();
   }, []);
 
+  const joinRoom = useCallback(() => {
+    const name = usernameRef.current;
+    if (!name) return;
+    socket.emit("room:join", { code, name });
+    socket.emit("room:snapshot", { code });
+  }, [socket, code]);
+
+  // Socket event handling + reconnection
   useEffect(() => {
     if (!username) return;
 
-    const onConnect = () => setConnected(true);
+    const onConnect = () => {
+      setConnected(true);
+      joinRoom();
+    };
     const onDisconnect = () => setConnected(false);
 
     const onUpdate = (snap: RoomSnapshot) => {
@@ -58,6 +74,10 @@ export default function RoomScreen({ route, navigation }: Props) {
     const onError = (reason: string) => {
       if (reason === "room-not-found") {
         socket.emit("room:create", { code, name: username });
+      } else if (reason === "room-full") {
+        Alert.alert("Salle pleine", "Cette salle a déjà 4 joueurs.");
+      } else if (reason === "room-started") {
+        Alert.alert("Partie en cours", "Cette partie a déjà commencé.");
       }
     };
 
@@ -70,8 +90,7 @@ export default function RoomScreen({ route, navigation }: Props) {
       setConnected(true);
     }
 
-    socket.emit("room:join", { code, name: username });
-    socket.emit("room:snapshot", { code });
+    joinRoom();
 
     return () => {
       socket.off("connect", onConnect);
@@ -79,7 +98,30 @@ export default function RoomScreen({ route, navigation }: Props) {
       socket.off("room:update", onUpdate);
       socket.off("room:error", onError);
     };
-  }, [username, code, socket]);
+  }, [username, code, socket, joinRoom]);
+
+  // AppState: rejoin room when app comes back to foreground
+  useEffect(() => {
+    const handleAppState = (next: AppStateStatus) => {
+      if (next === "active" && usernameRef.current) {
+        if (!socket.connected) {
+          socket.connect();
+        } else {
+          joinRoom();
+        }
+      }
+    };
+    const sub = AppState.addEventListener("change", handleAppState);
+    return () => sub.remove();
+  }, [socket, joinRoom]);
+
+  // Leave room properly when navigating away
+  useEffect(() => {
+    const unsubscribe = navigation.addListener("beforeRemove", () => {
+      socket.emit("room:leave", { code });
+    });
+    return unsubscribe;
+  }, [navigation, socket, code]);
 
   const isHost = useMemo(
     () => snapshot?.hostId === (socket?.id ?? ""),
